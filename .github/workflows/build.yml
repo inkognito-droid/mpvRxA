@@ -174,14 +174,32 @@ jobs:
           if [[ -n "$CI_UPDATE_CODE" && "$DISTRIBUTION" != playstore ]]; then
             update_args+=("-PciUpdateBaseCode=$CI_UPDATE_CODE" "-PciStableVersion=$CI_STABLE_VERSION")
           fi
-          ./gradlew "assemble${GRADLE_FLAVOR}Release" "${update_args[@]}" --stacktrace --no-daemon --max-workers=2
+          ./gradlew "assemble${GRADLE_FLAVOR}Release" "${update_args[@]}" --stacktrace --no-daemon --max-workers=2 2>&1 | tee build.log
 
       - name: Build release bundle
         if: ${{ matrix.distribution.package == 'aab' }}
         shell: bash
         run: |
           set -euo pipefail
-          ./gradlew "bundle${GRADLE_FLAVOR}Release" --stacktrace --no-daemon --max-workers=2
+          ./gradlew "bundle${GRADLE_FLAVOR}Release" --stacktrace --no-daemon --max-workers=2 2>&1 | tee build.log
+
+      # Job logs are not readable through the API; surface the build error as
+      # annotations so failures can be diagnosed without the web UI.
+      - name: Surface build errors as annotations
+        if: failure()
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! -f build.log ]]; then
+            echo "::error::build.log was not produced — the build failed before Gradle started"
+            exit 0
+          fi
+          {
+            grep -E '^e: |error: |What went wrong|Execution failed for task|^FAILURE:' build.log || true
+          } | head -n 10 | while IFS= read -r line; do
+            echo "::error::$line"
+          done
+          echo "::error::Full tail: $(tail -n 5 build.log | tr '\n' ' ')"
 
       - name: Sign bundle when signing secrets are available
         if: ${{ matrix.distribution.package == 'aab' }}
