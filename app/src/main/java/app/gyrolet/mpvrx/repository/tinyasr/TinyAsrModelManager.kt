@@ -149,7 +149,7 @@ internal class TinyAsrModelManager(
     var lastError: Throwable? = null
     for (base in SOURCE_BASES) {
       try {
-        return downloadOnce("$base/$fileName", expectedSize, expectedSha, onPercent)
+        return downloadOnce("$base/$fileName", fileName, expectedSize, expectedSha, onPercent)
       } catch (cancellation: CancellationException) {
         throw cancellation
       } catch (error: Throwable) {
@@ -161,6 +161,7 @@ internal class TinyAsrModelManager(
 
   private suspend fun downloadOnce(
     url: String,
+    fileName: String,
     expectedSize: Long,
     expectedSha: String,
     onPercent: (Int) -> Unit,
