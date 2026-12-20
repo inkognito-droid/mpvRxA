@@ -166,6 +166,7 @@ mpvRx pushes the mpv-android experience further with deep customization, thermal
 | **TMDB Integration** | Full media search with season/episode browsing for subtitles |
 | **Subtitle Font Manager** | Choose a font directory, reload fonts, clear the cache, and select a default subtitle font |
 | **Speech-to-Subtitle Generation** | Experimental subtitle generation from the active audio using supported cloud or offline Whisper providers |
+| **On-device Live Captions** | Streaming speech recognition with tinyasr: live captions and full-video subtitles without any cloud STT, models downloaded on demand |
 | **Explicit Subtitle Off** | Disable subtitles directly without cycling through every available track |
 
 </details>
@@ -324,7 +325,7 @@ mpvRx pushes the mpv-android experience further with deep customization, thermal
 | **AI Subtitle Formatting** | Reformat subtitle styling with custom prompts |
 | **AI File Renaming** | Bulk rename video files with custom rename prompts |
 | **Reasoning-Safe Parsing** | Removes reasoning blocks and code fences while accepting structured provider responses and citations |
-| **Speech Providers** | Cloud transcription plus experimental offline Whisper subtitle generation |
+| **Speech Providers** | Cloud transcription, experimental offline Whisper subtitle generation, and on-device tinyasr recognition (models pinned and SHA-256 verified) |
 
 </details>
 
@@ -406,6 +407,21 @@ For help, reproducible bug reports, or feature suggestions, start with the [supp
 - JDK 17
 - Android SDK Platform 37.2 with current command-line and build tools
 - Git
+
+### Optional: on-device speech-to-text (tinyasr)
+
+The on-device speech provider (`On-device (tinyasr)` in Settings → AI → Speech-to-Text) needs tinyasr's static
+library built once per ABI before Gradle runs. It requires the [Rust toolchain](https://rustup.rs) and the
+Android NDK (`ANDROID_NDK_HOME` or an SDK `ndk/` directory):
+
+```bash
+scripts/build_tinyasr_android.sh        # or ABIS="arm64-v8a" scripts/build_tinyasr_android.sh
+```
+
+Gradle then sets `BuildConfig.TINYASR_ENABLED` and CMake packages `libtinyasr_jni.so`; without the script the
+build succeeds and only that provider is hidden. Recognition models (~30–38 MB) are downloaded on first use from
+the upstream commit pinned in `TinyAsrModelCatalog` and verified by SHA-256 before they are unpacked.
+tinyasr and its models are licensed under GPLv-3.0.
 
 ### Debug Build
 

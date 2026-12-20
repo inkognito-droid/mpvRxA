@@ -13,7 +13,13 @@ import android.content.Context
 import app.gyrolet.mpvrx.network.awaitResponse
 import app.gyrolet.mpvrx.preferences.AiPreferences
 import app.gyrolet.mpvrx.preferences.AiProvider
+import app.gyrolet.mpvrx.repository.tinyasr.TinyAsrEngine
+import app.gyrolet.mpvrx.repository.tinyasr.TinyAsrModelCatalog
+import app.gyrolet.mpvrx.repository.tinyasr.TinyAsrModelManager
+import app.gyrolet.mpvrx.repository.tinyasr.TinyAsrPiece
+import app.gyrolet.mpvrx.repository.tinyasr.WavPcmReader
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -55,6 +61,8 @@ class SubtitleGenerationService(
   private val openRouterSpeechClient: OpenRouterSpeechClient,
   private val okHttpClient: OkHttpClient,
   private val json: Json,
+  private val tinyAsrEngine: TinyAsrEngine,
+  private val tinyAsrModelManager: TinyAsrModelManager,
 ) {
   companion object {
     private const val CHUNK_DURATION_MS = 15_000L
@@ -78,6 +86,15 @@ class SubtitleGenerationService(
           outputFormat.lowercase(Locale.ROOT).let {
             if (it == "vtt") "vtt" else "srt"
           }
+        if (preferences.sttProvider.get() == AiProvider.TINYASR) {
+          return@runCatchingCancellable generateOnDeviceSubtitles(
+            mediaInput = mediaInput,
+            videoDurationMs = videoDurationMs,
+            language = language,
+            normalizedFormat = normalizedFormat,
+            onProgress = onProgress,
+          )
+        }
         val totalChunks = ((videoDurationMs + CHUNK_STEP_MS - 1) / CHUNK_STEP_MS).toInt()
         val allSegments = mutableListOf<SpeechSegment>()
         var previousEndMs = 0L
@@ -161,6 +178,95 @@ class SubtitleGenerationService(
         GeneratedSubtitle(content = content, extension = normalizedFormat)
       }
     }
+
+  /**
+   * Batch transcription with tinyasr: feeds contiguous chunks through one file session (no overlap — the sliding
+   * window inside tinyasr keeps context), then formats the pieces like any other provider's segments.
+   */
+  private suspend fun generateOnDeviceSubtitles(
+    mediaInput: RealtimeMediaInput,
+    videoDurationMs: Long,
+    language: String?,
+    normalizedFormat: String,
+    onProgress: (SubtitleGenerationProgress) -> Unit,
+  ): GeneratedSubtitle {
+    if (!tinyAsrEngine.isNativeAvailable) {
+      throw IllegalStateException("On-device speech recognition is unavailable in this build")
+    }
+    val modelId =
+      preferences
+        .sttModelFor(AiProvider.TINYASR)
+        .get()
+        .trim()
+        .let { TinyAsrModelCatalog.byId(it)?.id ?: TinyAsrModelCatalog.DEFAULT_ID }
+    onProgress(SubtitleGenerationProgress(0.02f, "Preparing on-device model"))
+    tinyAsrModelManager.ensureModel(modelId)
+
+    val langs = TinyAsrModelCatalog.resolveLangs(language, modelId)
+    val totalChunks = ((videoDurationMs + CHUNK_DURATION_MS - 1) / CHUNK_DURATION_MS).toInt().coerceAtLeast(1)
+    val allSegments = mutableListOf<SpeechSegment>()
+
+    onProgress(SubtitleGenerationProgress(0.05f, "Starting on-device transcription"))
+    val file = tinyAsrEngine.startFile(modelId, langs)
+    try {
+      for (chunkIndex in 0 until totalChunks) {
+        currentCoroutineContext().ensureActive()
+        val chunkStartMs = chunkIndex * CHUNK_DURATION_MS
+        val chunkEndMs = (chunkStartMs + CHUNK_DURATION_MS).coerceAtMost(videoDurationMs)
+
+        onProgress(
+          SubtitleGenerationProgress(
+            0.1f + (chunkIndex.toFloat() / totalChunks) * 0.35f,
+            "Extracting chunk ${chunkIndex + 1}/$totalChunks",
+          ),
+        )
+        val audioChunk = audioExtractor.extract(mediaInput, chunkStartMs, chunkEndMs)
+        try {
+          onProgress(
+            SubtitleGenerationProgress(
+              0.45f + (chunkIndex.toFloat() / totalChunks) * 0.45f,
+              "Transcribing chunk ${chunkIndex + 1}/$totalChunks",
+            ),
+          )
+          file.push(WavPcmReader.read(audioChunk))
+          collectFilePieces(file.drain(), allSegments)
+        } finally {
+          audioChunk.delete()
+        }
+      }
+      collectFilePieces(file.finishAndDrain(), allSegments)
+
+      currentCoroutineContext().ensureActive()
+      onProgress(SubtitleGenerationProgress(0.9f, "Writing subtitle"))
+      val segments = allSegments.ifEmpty { createHeuristicSegments("") }
+      val content =
+        if (normalizedFormat == "vtt") {
+          toVtt(segments)
+        } else {
+          toSrt(segments)
+        }
+      onProgress(SubtitleGenerationProgress(1f, "Subtitle ready"))
+      return GeneratedSubtitle(content = content, extension = normalizedFormat)
+    } finally {
+      withContext(NonCancellable) { file.close() }
+    }
+  }
+
+  private fun collectFilePieces(
+    pieces: List<TinyAsrPiece>,
+    into: MutableList<SpeechSegment>,
+  ) {
+    if (pieces.isEmpty()) return
+    pieces.mapTo(into) { piece ->
+      SpeechSegment(
+        startMs = (piece.startSec * 1000.0).toLong(),
+        endMs = (piece.endSec * 1000.0).toLong(),
+        text = piece.text.trim(),
+      )
+    }
+    into.sortBy(SpeechSegment::startMs)
+    deduplicateSegments(into)
+  }
 
   private suspend fun transcribe(
     audioFile: File,

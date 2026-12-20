@@ -14,10 +14,17 @@ import app.gyrolet.mpvrx.R
 import app.gyrolet.mpvrx.network.awaitResponse
 import app.gyrolet.mpvrx.preferences.AiPreferences
 import app.gyrolet.mpvrx.preferences.AiProvider
+import app.gyrolet.mpvrx.repository.tinyasr.TinyAsrEngine
+import app.gyrolet.mpvrx.repository.tinyasr.TinyAsrModelCatalog
+import app.gyrolet.mpvrx.repository.tinyasr.TinyAsrModelManager
+import app.gyrolet.mpvrx.repository.tinyasr.TinyAsrSession
+import app.gyrolet.mpvrx.repository.tinyasr.TinyAsrWord
+import app.gyrolet.mpvrx.repository.tinyasr.WavPcmReader
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.channels.Channel
@@ -68,12 +75,18 @@ class RealtimeSubtitleService(
   private val okHttpClient: OkHttpClient,
   private val json: Json,
   private val aiService: AiService,
+  private val tinyAsrEngine: TinyAsrEngine,
+  private val tinyAsrModelManager: TinyAsrModelManager,
 ) {
   companion object {
     private const val CHUNK_DURATION_MS = 5_000L
     private const val CHUNK_OVERLAP_MS = 1_000L
     private const val CHUNK_STEP_MS = CHUNK_DURATION_MS - CHUNK_OVERLAP_MS
     private const val LOOKAHEAD_MS = 20_000L
+
+    /** How far the on-device path transcribes ahead of playback; keeps cues ready a few seconds before they show. */
+    private const val ONDEVICE_LOOKAHEAD_MS = 4_000L
+
     private const val SEEK_PREROLL_MS = 1_000L
     private const val POSITION_WAIT_MS = 250L
     private const val MAX_CONCURRENT_CHUNKS = 2
@@ -103,6 +116,11 @@ class RealtimeSubtitleService(
     onError: (String) -> Unit,
   ) {
     stop()
+    val onDevice = preferences.sttProvider.get() == AiProvider.TINYASR
+    if (onDevice && !tinyAsrEngine.isNativeAvailable) {
+      scope.launch(Dispatchers.Main) { onError(context.getString(R.string.tinyasr_unavailable)) }
+      return
+    }
     val requests = Channel<Long>(Channel.CONFLATED)
     seekRequests = requests
     job =
@@ -114,16 +132,27 @@ class RealtimeSubtitleService(
             .onStart { emit(request.startPositionMs) }
             .collectLatest { positionMs ->
               if (positionMs == SEEK_IN_PROGRESS) awaitCancellation()
-              if (
-                processFromPosition(
-                  request = request,
-                  restartPositionMs = positionMs,
-                  timeline = timeline,
-                  positionProvider = positionProvider,
-                  onProgress = onProgress,
-                  onNewContent = onNewContent,
-                )
-              ) {
+              val completed =
+                if (onDevice) {
+                  processFromPositionOnDevice(
+                    request = request,
+                    restartPositionMs = positionMs,
+                    timeline = timeline,
+                    positionProvider = positionProvider,
+                    onProgress = onProgress,
+                    onNewContent = onNewContent,
+                  )
+                } else {
+                  processFromPosition(
+                    request = request,
+                    restartPositionMs = positionMs,
+                    timeline = timeline,
+                    positionProvider = positionProvider,
+                    onProgress = onProgress,
+                    onNewContent = onNewContent,
+                  )
+                }
+              if (completed) {
                 throw SessionCompleted()
               }
             }
@@ -216,41 +245,19 @@ class RealtimeSubtitleService(
         pending.forEach { deferred ->
           currentCoroutineContext().ensureActive()
           val chunk = deferred.await()
-          var candidates =
+          val candidates =
             timeline.absoluteCandidates(
               chunkStartMs = chunk.startMs,
               chunkDurationMs = chunk.endMs - chunk.startMs,
               segments = chunk.transcript.segments,
             )
-          if (!request.targetLanguage.isNullOrBlank() && candidates.isNotEmpty()) {
-            emitProgress(
-              onProgress,
-              completedChunks,
-              totalChunks,
-              context.getString(R.string.realtime_subtitles_translating),
-            )
-            val translation =
-              aiService.translateRealtimeCues(
-                candidates.map(RealtimeSubtitleCue::sourceText),
-                request.targetLanguage,
-              )
-            translation
-              .onSuccess { translated ->
-                candidates = candidates.mapIndexed { index, cue -> cue.copy(displayText = translated[index]) }
-              }.onFailure {
-                emitProgress(
-                  onProgress,
-                  completedChunks,
-                  totalChunks,
-                  context.getString(R.string.realtime_subtitles_translation_fallback),
-                )
-              }
-          }
-
-          if (candidates.isNotEmpty()) {
-            val snapshot = timeline.merge(candidates)
-            withContext(Dispatchers.Main) { onNewContent(snapshot.toSrt()) }
-          }
+          mergeTranslated(
+            request = request,
+            candidates = candidates,
+            timeline = timeline,
+            emitStage = { stage -> emitProgress(onProgress, completedChunks, totalChunks, stage) },
+            onNewContent = onNewContent,
+          )
           completedChunks++
           emitProgress(
             onProgress,
@@ -269,6 +276,194 @@ class RealtimeSubtitleService(
     }
 
     return nextChunkStart >= request.videoDurationMs
+  }
+
+  /** Transcribes ahead of playback with tinyasr, one contiguous chunk at a time through a single streaming session. */
+  private suspend fun processFromPositionOnDevice(
+    request: RealtimeSubtitleRequest,
+    restartPositionMs: Long,
+    timeline: RealtimeSubtitleTimeline,
+    positionProvider: () -> Long,
+    onProgress: (RealtimeProgress) -> Unit,
+    onNewContent: (String) -> Unit,
+  ): Boolean {
+    val modelId =
+      preferences
+        .sttModelFor(AiProvider.TINYASR)
+        .get()
+        .trim()
+        .let { TinyAsrModelCatalog.byId(it)?.id ?: TinyAsrModelCatalog.DEFAULT_ID }
+    val firstChunkStart =
+      (restartPositionMs - SEEK_PREROLL_MS)
+        .coerceIn(0L, (request.videoDurationMs - 1L).coerceAtLeast(0L))
+    val totalChunks =
+      ((request.videoDurationMs - firstChunkStart + CHUNK_DURATION_MS - 1L) / CHUNK_DURATION_MS)
+        .toInt()
+        .coerceAtLeast(1)
+
+    coroutineScope {
+      val modelWatch =
+        launch {
+          tinyAsrModelManager.states.collect { states ->
+            when (val state = states[modelId]) {
+              is TinyAsrModelManager.ModelState.Downloading ->
+                emitProgress(
+                  onProgress,
+                  0,
+                  totalChunks,
+                  context.getString(R.string.tinyasr_model_downloading, state.percent),
+                )
+              TinyAsrModelManager.ModelState.Failed ->
+                emitProgress(onProgress, 0, totalChunks, context.getString(R.string.tinyasr_model_failed))
+              else -> Unit
+            }
+          }
+        }
+      try {
+        tinyAsrModelManager.ensureModel(modelId)
+      } finally {
+        modelWatch.cancel()
+      }
+    }
+
+    val langs = TinyAsrModelCatalog.resolveLangs(request.sourceLanguage, modelId)
+    val session: TinyAsrSession = tinyAsrEngine.startSession(modelId, langs, firstChunkStart)
+    val segmenter = CommitSegmenter(anchorMs = firstChunkStart)
+    var finished = false
+    var nextChunkStart = firstChunkStart
+    var completedChunks = 0
+
+    try {
+      while (currentCoroutineContext().isActive) {
+        val playbackPosition = maxOf(restartPositionMs, positionProvider()).coerceIn(0L, request.videoDurationMs)
+        if (nextChunkStart > playbackPosition + ONDEVICE_LOOKAHEAD_MS) {
+          delay(POSITION_WAIT_MS)
+          continue
+        }
+        if (nextChunkStart >= request.videoDurationMs) break
+
+        val chunkEndMs = (nextChunkStart + CHUNK_DURATION_MS).coerceAtMost(request.videoDurationMs)
+        emitProgress(
+          onProgress,
+          completedChunks,
+          totalChunks,
+          context.getString(
+            R.string.realtime_subtitles_processing,
+            (completedChunks + 1).coerceAtMost(totalChunks),
+            totalChunks,
+          ),
+        )
+
+        val audioChunk = audioExtractor.extract(request.mediaInput, nextChunkStart, chunkEndMs)
+        try {
+          val pcm = WavPcmReader.read(audioChunk)
+          val segments = segmenter.push(session.push(pcm))
+          publishSegments(
+            request,
+            segments,
+            timeline,
+            emitStage = { stage -> emitProgress(onProgress, completedChunks, totalChunks, stage) },
+            onNewContent = onNewContent,
+          )
+          completedChunks++
+          nextChunkStart = chunkEndMs
+          emitProgress(
+            onProgress,
+            completedChunks,
+            totalChunks,
+            context.getString(
+              R.string.realtime_subtitles_processing,
+              completedChunks.coerceAtMost(totalChunks),
+              totalChunks,
+            ),
+          )
+        } finally {
+          audioChunk.delete()
+        }
+      }
+
+      currentCoroutineContext().ensureActive()
+      val tail =
+        withContext(NonCancellable) {
+          segmenter.push(session.finish()) + listOfNotNull(segmenter.flush())
+        }
+      finished = true
+      publishSegments(
+        request,
+        tail,
+        timeline,
+        emitStage = { stage -> emitProgress(onProgress, completedChunks, totalChunks, stage) },
+        onNewContent = onNewContent,
+      )
+      return true
+    } finally {
+      // A seek or stop supersedes this run: keep whatever was already committed in the shared timeline (the next
+      // run serializes it again with its own cues), and drop only audio that was extracted ahead but never heard.
+      withContext(NonCancellable) {
+        if (!finished) {
+          runCatching {
+            val leftover = segmenter.push(session.finish()) + listOfNotNull(segmenter.flush())
+            if (leftover.isNotEmpty()) {
+              timeline.merge(leftover.map { RealtimeSubtitleCue(it.startMs, it.endMs, it.text.trim()) })
+            }
+          }
+        }
+        session.close()
+      }
+    }
+  }
+
+  private suspend fun publishSegments(
+    request: RealtimeSubtitleRequest,
+    segments: List<SpeechSegment>,
+    timeline: RealtimeSubtitleTimeline,
+    emitStage: suspend (String) -> Unit,
+    onNewContent: (String) -> Unit,
+  ) {
+    val candidates =
+      segments.mapNotNull { segment ->
+        val text = segment.text.trim()
+        if (text.isEmpty() || segment.endMs <= segment.startMs) {
+          null
+        } else {
+          RealtimeSubtitleCue(startMs = segment.startMs, endMs = segment.endMs, sourceText = text)
+        }
+      }
+    mergeTranslated(
+      request = request,
+      candidates = candidates,
+      timeline = timeline,
+      emitStage = emitStage,
+      onNewContent = onNewContent,
+    )
+  }
+
+  /** Merges [candidates] into [timeline], translating their display text first when a target language is set. */
+  private suspend fun mergeTranslated(
+    request: RealtimeSubtitleRequest,
+    candidates: List<RealtimeSubtitleCue>,
+    timeline: RealtimeSubtitleTimeline,
+    emitStage: suspend (String) -> Unit,
+    onNewContent: (String) -> Unit,
+  ) {
+    if (candidates.isEmpty()) return
+    var resolved = candidates
+    val targetLanguage = request.targetLanguage
+    if (!targetLanguage.isNullOrBlank()) {
+      emitStage(context.getString(R.string.realtime_subtitles_translating))
+      aiService
+        .translateRealtimeCues(resolved.map(RealtimeSubtitleCue::sourceText), targetLanguage)
+        .onSuccess { translated ->
+          resolved =
+            resolved.mapIndexed { index, cue ->
+              cue.copy(displayText = translated.getOrElse(index) { cue.displayText })
+            }
+        }.onFailure {
+          emitStage(context.getString(R.string.realtime_subtitles_translation_fallback))
+        }
+    }
+    val snapshot = timeline.merge(resolved)
+    withContext(Dispatchers.Main) { onNewContent(snapshot.toSrt()) }
   }
 
   private suspend fun transcribeChunk(
@@ -438,6 +633,56 @@ class RealtimeSubtitleService(
     val endMs: Long,
     val transcript: SpeechTranscript,
   )
+
+  /**
+   * Turns the stream of final tinyasr words into subtitle-sized segments: words stay in one segment while they
+   * follow each other closely (and fit a line), a longer pause or a full line starts a new one. Times are absolute
+   * playback milliseconds via the session's anchor.
+   */
+  private class CommitSegmenter(
+    private val anchorMs: Long,
+  ) {
+    companion object {
+      private const val MAX_GAP_MS = 700L
+      private const val MAX_CHARS = 92
+    }
+
+    private var startMs = 0L
+    private var endMs = 0L
+    private var lastEndMs = 0L
+    private val text = StringBuilder()
+    private var open = false
+
+    fun push(words: List<TinyAsrWord>): List<SpeechSegment> {
+      if (words.isEmpty()) return emptyList()
+      val segments = mutableListOf<SpeechSegment>()
+      for (word in words) {
+        val wordStartMs = anchorMs + (word.startSec * 1000.0).toLong()
+        val wordEndMs = anchorMs + (word.endSec * 1000.0).toLong()
+        if (open && (wordStartMs - lastEndMs > MAX_GAP_MS || text.length + word.text.length + 1 > MAX_CHARS)) {
+          segments.add(flushLocked())
+        }
+        if (!open) {
+          startMs = wordStartMs
+          text.setLength(0)
+        } else if (!word.join) {
+          text.append(' ')
+        }
+        text.append(word.text)
+        endMs = wordEndMs
+        lastEndMs = wordEndMs
+        open = true
+      }
+      return segments
+    }
+
+    fun flush(): SpeechSegment? = if (open) flushLocked() else null
+
+    private fun flushLocked(): SpeechSegment {
+      open = false
+      return SpeechSegment(startMs = startMs, endMs = endMs, text = text.toString().trim())
+    }
+  }
 
   private class SessionCompleted : RuntimeException()
 }

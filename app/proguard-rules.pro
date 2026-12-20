@@ -95,3 +95,6 @@
     java.lang.Object writeReplace();
     java.lang.Object readResolve();
 }
+
+# tinyasr JNI: libtinyasr_jni.so resolves these Kotlin methods by name.
+-keep class app.gyrolet.mpvrx.repository.tinyasr.TinyAsrNative { *; }

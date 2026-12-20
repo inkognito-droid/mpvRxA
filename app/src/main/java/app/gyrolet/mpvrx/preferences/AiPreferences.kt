@@ -29,6 +29,9 @@ enum class AiProvider(
   OPENROUTER("OpenRouter"),
   TOGETHER("Together"),
   CUSTOM_OPENAI("Custom OpenAI-compatible"),
+
+  /** On-device streaming recognition via tinyasr; a speech-to-text option only, never a chat provider. */
+  TINYASR("On-device (tinyasr)"),
 }
 
 /** Always off and ignores restored values, so a distribution can omit a feature outright. */
@@ -159,6 +162,7 @@ class AiPreferences(
       AiProvider.OPENROUTER -> openRouterSelectedModel
       AiProvider.TOGETHER -> togetherSelectedModel
       AiProvider.CUSTOM_OPENAI -> customOpenAiSelectedModel
+      AiProvider.TINYASR -> selectedModel
     }
 
   fun availableModelsFor(provider: AiProvider): Preference<String> =
@@ -170,6 +174,7 @@ class AiPreferences(
       AiProvider.OPENROUTER -> openRouterAvailableModels
       AiProvider.TOGETHER -> togetherAvailableModels
       AiProvider.CUSTOM_OPENAI -> customOpenAiAvailableModels
+      AiProvider.TINYASR -> availableModels
     }
 
   fun sttModelFor(provider: AiProvider): Preference<String> =

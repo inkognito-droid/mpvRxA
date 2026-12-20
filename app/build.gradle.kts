@@ -118,6 +118,11 @@ android {
     buildConfigField("String", "GIT_SHA", "\"${getCommitSha()}\"")
     buildConfigField("int", "GIT_COUNT", getCommitCount())
 
+    // On-device speech-to-text (tinyasr) needs the static libraries that scripts/build_tinyasr_android.sh
+    // installs; without them the provider is hidden and every code path behind the flag stays inert.
+    val tinyasrEnabled = activeAbis.all { file("src/main/cpp/tinyasr/lib/$it/libtinyasr.a").exists() }
+    buildConfigField("boolean", "TINYASR_ENABLED", tinyasrEnabled.toString())
+
     externalNativeBuild {
       cmake {
         abiFilters += activeAbis

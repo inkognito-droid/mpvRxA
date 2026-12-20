@@ -4,9 +4,10 @@ import hashlib
 import urllib.request
 from pathlib import Path
 
+# Pinned to the same upstream commit as TinyAsrModelCatalog.REF in the app.
 URL = (
     "https://raw.githubusercontent.com/dkaraush/tinyasr/"
-    "fcb04d3b46fde69a6f73461a75567f94d613f0f9/"
+    "27a9038d667b49350b529dfcadb45c210f98be75/"
     "models/silero_vad.onnx.gz"
 )
 

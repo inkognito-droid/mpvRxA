@@ -1145,6 +1145,10 @@
   <string name="realtime_subtitles_stopped">Live captions stopped</string>
   <string name="realtime_subtitles_media_unavailable">Current media is unavailable for live captions</string>
   <string name="realtime_subtitles_update_failed">Could not update live captions</string>
+  <string name="tinyasr_model_downloading">Downloading on-device model (%1$d%%)</string>
+  <string name="tinyasr_model_missing">Not downloaded — tap to choose and download</string>
+  <string name="tinyasr_model_failed">Download failed — tap to retry</string>
+  <string name="tinyasr_unavailable">On-device speech recognition is unavailable in this build</string>
   <string name="subtitle_generation_audio_unavailable">Could not open the selected audio track</string>
   <string name="subtitle_generation_duration_unknown">Video duration is unavailable</string>
   <string name="pref_stt_summary">Generate subtitles from audio while playing video</string>

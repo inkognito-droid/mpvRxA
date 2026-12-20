@@ -1,4 +1,4 @@
-﻿/*
+/*
  * SPDX-License-Identifier: AGPL-3.0-or-later
  *
  * This program is free software: you can redistribute it and/or modify
@@ -38,6 +38,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -51,12 +52,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.foundation.text.input.TextObfuscationMode
 import androidx.compose.ui.unit.dp
+import app.gyrolet.mpvrx.BuildConfig
 import app.gyrolet.mpvrx.R
 import app.gyrolet.mpvrx.preferences.AiPreferences
 import app.gyrolet.mpvrx.preferences.AiProvider
 import app.gyrolet.mpvrx.preferences.preference.collectAsState
 import app.gyrolet.mpvrx.repository.ai.AiModelInfo
 import app.gyrolet.mpvrx.repository.ai.AiService
+import app.gyrolet.mpvrx.repository.tinyasr.TinyAsrModelCatalog
+import app.gyrolet.mpvrx.repository.tinyasr.TinyAsrModelManager
 import app.gyrolet.mpvrx.ui.icons.Icon
 import app.gyrolet.mpvrx.ui.icons.Icons
 import app.gyrolet.mpvrx.ui.preferences.PreferenceCard
@@ -186,6 +190,7 @@ object AiIntegrationScreen : ScrollableSettingsScreen {
         AiProvider.OPENROUTER -> openrouterKey
         AiProvider.TOGETHER -> togetherKey
         AiProvider.CUSTOM_OPENAI -> customOpenAiKey
+        AiProvider.TINYASR -> ""
       }
     val isCustomProvider = provider == AiProvider.CUSTOM_OPENAI
     val providerConfigured = if (isCustomProvider) customOpenAiBaseUrl.isNotBlank() else activeApiKey.isNotBlank()
@@ -352,7 +357,8 @@ object AiIntegrationScreen : ScrollableSettingsScreen {
 
             item {
               PreferenceCard {
-                val providers = AiProvider.values().toList()
+                // On-device tinyasr is a speech-to-text backend only, never a chat provider.
+                val providers = AiProvider.values().filter { it != AiProvider.TINYASR }.toList()
                 ExpressivePreferenceItem {
                   ListPreference(
                     modifier = Modifier.settingsSearchTarget(R.string.pref_ai_provider_title),
@@ -1032,7 +1038,9 @@ object AiIntegrationScreen : ScrollableSettingsScreen {
 
             item {
               PreferenceCard {
-                val sttProviders = listOf(AiProvider.GROQ, AiProvider.OPENAI, AiProvider.OPENROUTER)
+                val sttProviders =
+                  listOf(AiProvider.GROQ, AiProvider.OPENAI, AiProvider.OPENROUTER) +
+                    if (BuildConfig.TINYASR_ENABLED) listOf(AiProvider.TINYASR) else emptyList()
                 val sttProvider by preferences.sttProvider.collectAsState()
                 val sttModel by preferences.sttModelFor(sttProvider).collectAsState()
 
@@ -1441,6 +1449,10 @@ object AiIntegrationScreen : ScrollableSettingsScreen {
     apiKey: String,
     onSelectModel: (String) -> Unit,
   ) {
+    if (sttProvider == AiProvider.TINYASR && BuildConfig.TINYASR_ENABLED) {
+      TinyAsrSttModelSelector(sttModel = sttModel, onSelectModel = onSelectModel)
+      return
+    }
     val aiService = koinInject<AiService>()
     val preferences = koinInject<AiPreferences>()
     val json = koinInject<Json>()
@@ -1569,6 +1581,121 @@ object AiIntegrationScreen : ScrollableSettingsScreen {
         models = sttModels,
         selectedModelId = sttModel,
         onSelect = onSelectModel,
+        onDismiss = { showDialog = false },
+      )
+    }
+  }
+
+  /** Model picker for on-device tinyasr: picks from the local catalog and downloads the chosen model on demand. */
+  @Composable
+  private fun TinyAsrSttModelSelector(
+    sttModel: String,
+    onSelectModel: (String) -> Unit,
+  ) {
+    val modelManager = koinInject<TinyAsrModelManager>()
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val states by modelManager.states.collectAsState()
+    var showDialog by remember { mutableStateOf(false) }
+    var pendingSelection by remember { mutableStateOf<String?>(null) }
+
+    val selectedId = sttModel.ifBlank { TinyAsrModelCatalog.DEFAULT_ID }
+    val selectedModel = TinyAsrModelCatalog.byId(selectedId) ?: TinyAsrModelCatalog.default()
+    val selectedState = states[selectedId] ?: TinyAsrModelManager.ModelState.Missing
+    val downloadState =
+      (pendingSelection ?: selectedId)
+        .let { id -> states[id] as? TinyAsrModelManager.ModelState.Downloading }
+
+    LaunchedEffect(sttModel) {
+      // The preference is shared with other backends and may hold a cloud model id; reset anything unknown.
+      if (TinyAsrModelCatalog.byId(sttModel) == null) onSelectModel(TinyAsrModelCatalog.DEFAULT_ID)
+    }
+
+    LaunchedEffect(states, pendingSelection) {
+      val pending = pendingSelection ?: return@LaunchedEffect
+      when (states[pending]) {
+        TinyAsrModelManager.ModelState.Ready -> {
+          pendingSelection = null
+          onSelectModel(pending)
+        }
+        TinyAsrModelManager.ModelState.Failed -> pendingSelection = null
+        else -> Unit
+      }
+    }
+
+    val catalog =
+      remember {
+        TinyAsrModelCatalog.all.map { model ->
+          AiModelInfo(
+            id = model.id,
+            displayName = "${model.displayName} · ${model.sizeLabel}",
+            isFree = true,
+          )
+        }
+      }
+
+    Surface(
+      onClick = { showDialog = true },
+      shape = if (LocalInsidePreferenceCard.current) MaterialTheme.shapes.small else MaterialTheme.shapes.medium,
+      color =
+        if (LocalInsidePreferenceCard.current) {
+          androidx.compose.ui.graphics.Color.Transparent
+        } else {
+          MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f)
+        },
+      modifier =
+        Modifier
+          .fillMaxWidth()
+          .then(
+            if (LocalInsidePreferenceCard.current) Modifier else Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+          ),
+    ) {
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+      ) {
+        Column(modifier = Modifier.weight(1f)) {
+          Text(
+            text = stringResource(R.string.ui_real_time_model),
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.Bold,
+          )
+          Text(
+            text =
+              when {
+                downloadState != null ->
+                  context.getString(R.string.tinyasr_model_downloading, downloadState.percent)
+                selectedState == TinyAsrModelManager.ModelState.Failed ->
+                  "${selectedModel.displayName} — ${context.getString(R.string.tinyasr_model_failed)}"
+                selectedState == TinyAsrModelManager.ModelState.Missing ->
+                  "${selectedModel.displayName} — ${context.getString(R.string.tinyasr_model_missing)}"
+                else -> selectedModel.displayName
+              },
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.outline,
+          )
+        }
+        if (downloadState != null) {
+          CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+        } else {
+          Icon(Icons.RoundedFilled.ArrowDropDown, contentDescription = null, tint = MaterialTheme.colorScheme.outline)
+        }
+      }
+    }
+
+    if (showDialog) {
+      ModelSearchDialog(
+        models = catalog,
+        selectedModelId = selectedId,
+        onSelect = { id ->
+          pendingSelection = id
+          if (states[id] == TinyAsrModelManager.ModelState.Ready) {
+            pendingSelection = null
+            onSelectModel(id)
+          } else {
+            scope.launch { runCatching { modelManager.ensureModel(id) } }
+          }
+        },
         onDismiss = { showDialog = false },
       )
     }
