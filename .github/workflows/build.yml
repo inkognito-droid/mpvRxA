@@ -196,7 +196,8 @@ jobs:
           fi
           {
             grep -E '^e: |error: |What went wrong|Execution failed for task|^FAILURE:' build.log || true
-          } | head -n 10 | while IFS= read -r line; do
+            grep -A3 '\* What went wrong' build.log || true
+          } | head -n 14 | while IFS= read -r line; do
             echo "::error::$line"
           done
           echo "::error::Full tail: $(tail -n 5 build.log | tr '\n' ' ')"
