@@ -23,6 +23,19 @@ function(mpvrx_optimize_native_target target)
     target_link_options(${target} PRIVATE ${MPVRX_NATIVE_LINK_OPTIONS})
 endfunction()
 
+# On-device speech-to-text (tinyasr). libtinyasr.a is installed per ABI by scripts/build_tinyasr_android.sh;
+# when it is absent this target (and the Kotlin feature behind BuildConfig.TINYASR_ENABLED) simply does not exist.
+set(TINYASR_STATIC_LIB "${CMAKE_CURRENT_SOURCE_DIR}/tinyasr/lib/${ANDROID_ABI}/libtinyasr.a")
+if(EXISTS "${TINYASR_STATIC_LIB}")
+    add_library(tinyasr STATIC IMPORTED)
+    set_target_properties(tinyasr PROPERTIES IMPORTED_LOCATION "${TINYASR_STATIC_LIB}")
+
+    add_library(tinyasr_jni SHARED tinyasr/tinyasr_jni.c)
+    target_include_directories(tinyasr_jni PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/tinyasr/include")
+    target_link_libraries(tinyasr_jni tinyasr log dl m)
+    mpvrx_optimize_native_target(tinyasr_jni)
+endif()
+
 # Both targets exist only for yt-dlp. Gradle turns this off for flavors without yt-dlp (Play).
 option(MPVRX_ENABLE_YTDLP "Build the yt-dlp helper executables" ON)
 if(NOT MPVRX_ENABLE_YTDLP)

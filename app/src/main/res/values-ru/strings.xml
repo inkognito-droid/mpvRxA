@@ -830,6 +830,10 @@
   <string name="realtime_subtitles_failed">Не удалось создать живые субтитры</string>
   <string name="realtime_subtitles_stopped">Живые субтитры остановлены</string>
   <string name="realtime_subtitles_media_unavailable">Текущее медиа недоступно для живых субтитров</string>
+  <string name="tinyasr_model_downloading">Загрузка встроенной модели (%1$d%%)</string>
+  <string name="tinyasr_model_missing">Не загружена — нажмите, чтобы выбрать и скачать</string>
+  <string name="tinyasr_model_failed">Ошибка загрузки — нажмите, чтобы повторить</string>
+  <string name="tinyasr_unavailable">Распознавание речи на устройстве недоступно в этой сборке</string>
   <string name="realtime_subtitles_update_failed">Не удалось обновить живые субтитры</string>
   <string name="subtitle_generation_audio_unavailable">Не удалось открыть выбранную звуковую дорожку</string>
   <string name="subtitle_generation_duration_unknown">Длительность видео недоступна</string>

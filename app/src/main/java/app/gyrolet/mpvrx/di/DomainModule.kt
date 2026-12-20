@@ -34,6 +34,8 @@ import app.gyrolet.mpvrx.repository.ai.TogetherClient
 import app.gyrolet.mpvrx.repository.subtitle.OnlineSubtitleFileStore
 import app.gyrolet.mpvrx.repository.subtitle.OnlineSubtitleOrchestrator
 import app.gyrolet.mpvrx.repository.subtitlehub.MpvRxSubtitleHubRepository
+import app.gyrolet.mpvrx.repository.tinyasr.TinyAsrEngine
+import app.gyrolet.mpvrx.repository.tinyasr.TinyAsrModelManager
 import app.gyrolet.mpvrx.repository.wyzie.WyzieSearchRepository
 import app.gyrolet.mpvrx.ui.player.MpvConfigCache
 import app.gyrolet.mpvrx.ui.player.PlaybackSessionShaderRuntime
@@ -88,8 +90,10 @@ val domainModule =
         compatible = true,
       )
     }
-    single { SubtitleGenerationService(androidContext(), get(), get(), get(), get(), get()) }
-    single { RealtimeSubtitleService(androidContext(), get(), get(), get(), get(), get(), get()) }
+    single { TinyAsrModelManager(androidContext(), get()) }
+    single { TinyAsrEngine(get()) }
+    single { SubtitleGenerationService(androidContext(), get(), get(), get(), get(), get(), get(), get()) }
+    single { RealtimeSubtitleService(androidContext(), get(), get(), get(), get(), get(), get(), get(), get()) }
     single {
       AiService(
         androidContext(),

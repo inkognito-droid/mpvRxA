@@ -40,6 +40,9 @@ captures/
 .externalNativeBuild/
 .cxx/
 
+# tinyasr static libraries produced by scripts/build_tinyasr_android.sh
+app/src/main/cpp/tinyasr/lib/
+
 # =========================
 # Android Studio
 # =========================

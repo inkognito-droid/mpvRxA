@@ -341,6 +341,7 @@ class AiService(
       AiProvider.OPENROUTER -> preferences.openrouterApiKey.get()
       AiProvider.TOGETHER -> preferences.togetherApiKey.get()
       AiProvider.CUSTOM_OPENAI -> preferences.customOpenAiApiKey.get()
+      AiProvider.TINYASR -> "" // on-device recognition needs no key
     }
 
   suspend fun translateSubtitle(
