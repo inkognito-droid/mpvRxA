@@ -1593,10 +1593,13 @@ object AiIntegrationScreen : ScrollableSettingsScreen {
     onSelectModel: (String) -> Unit,
   ) {
     val modelManager = koinInject<TinyAsrModelManager>()
+    val preferences = koinInject<AiPreferences>()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val states by modelManager.states.collectAsState()
+    val power by preferences.tinyasrPower.collectAsState()
     var showDialog by remember { mutableStateOf(false) }
+    var showDeleteDialog by remember { mutableStateOf(false) }
     var pendingSelection by remember { mutableStateOf<String?>(null) }
 
     val selectedId = sttModel.ifBlank { TinyAsrModelCatalog.DEFAULT_ID }
@@ -1605,6 +1608,16 @@ object AiIntegrationScreen : ScrollableSettingsScreen {
     val downloadState =
       (pendingSelection ?: selectedId)
         .let { id -> states[id] as? TinyAsrModelManager.ModelState.Downloading }
+    val downloaded = TinyAsrModelCatalog.all.filter { states[it.id] == TinyAsrModelManager.ModelState.Ready }
+
+    fun powerLabel(id: String): String =
+      context.getString(
+        when (id) {
+          "balanced" -> R.string.tinyasr_power_balanced
+          "saver" -> R.string.tinyasr_power_saver
+          else -> R.string.tinyasr_power_max
+        },
+      )
 
     LaunchedEffect(sttModel) {
       // The preference is shared with other backends and may hold a cloud model id; reset anything unknown.
@@ -1634,52 +1647,79 @@ object AiIntegrationScreen : ScrollableSettingsScreen {
         }
       }
 
-    Surface(
-      onClick = { showDialog = true },
-      shape = if (LocalInsidePreferenceCard.current) MaterialTheme.shapes.small else MaterialTheme.shapes.medium,
-      color =
-        if (LocalInsidePreferenceCard.current) {
-          androidx.compose.ui.graphics.Color.Transparent
-        } else {
-          MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f)
-        },
-      modifier =
-        Modifier
-          .fillMaxWidth()
-          .then(
-            if (LocalInsidePreferenceCard.current) Modifier else Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-          ),
-    ) {
-      Row(
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-      ) {
-        Column(modifier = Modifier.weight(1f)) {
-          Text(
-            text = stringResource(R.string.ui_real_time_model),
-            style = MaterialTheme.typography.labelLarge,
-            fontWeight = FontWeight.Bold,
-          )
-          Text(
-            text =
-              when {
-                downloadState != null ->
-                  context.getString(R.string.tinyasr_model_downloading, downloadState.percent)
-                selectedState == TinyAsrModelManager.ModelState.Failed ->
-                  "${selectedModel.displayName} — ${context.getString(R.string.tinyasr_model_failed)}"
-                selectedState == TinyAsrModelManager.ModelState.Missing ->
-                  "${selectedModel.displayName} — ${context.getString(R.string.tinyasr_model_missing)}"
-                else -> selectedModel.displayName
+    Column(modifier = Modifier.fillMaxWidth()) {
+      Surface(
+        onClick = { showDialog = true },
+        shape = if (LocalInsidePreferenceCard.current) MaterialTheme.shapes.small else MaterialTheme.shapes.medium,
+        color =
+          if (LocalInsidePreferenceCard.current) {
+            androidx.compose.ui.graphics.Color.Transparent
+          } else {
+            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f)
+          },
+        modifier =
+          Modifier
+            .fillMaxWidth()
+            .then(
+              if (LocalInsidePreferenceCard.current) {
+                Modifier
+              } else {
+                Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
               },
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.outline,
-          )
+            ),
+      ) {
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+        ) {
+          Column(modifier = Modifier.weight(1f)) {
+            Text(
+              text = stringResource(R.string.ui_real_time_model),
+              style = MaterialTheme.typography.labelLarge,
+              fontWeight = FontWeight.Bold,
+            )
+            Text(
+              text =
+                when {
+                  downloadState != null ->
+                    context.getString(R.string.tinyasr_model_downloading, downloadState.percent)
+                  selectedState == TinyAsrModelManager.ModelState.Failed ->
+                    "${selectedModel.displayName} — ${context.getString(R.string.tinyasr_model_failed)}"
+                  selectedState == TinyAsrModelManager.ModelState.Missing ->
+                    "${selectedModel.displayName} — ${context.getString(R.string.tinyasr_model_missing)}"
+                  else -> selectedModel.displayName
+                },
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.outline,
+            )
+          }
+          if (downloadState != null) {
+            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+          } else {
+            if (downloaded.isNotEmpty()) {
+              IconButton(onClick = { showDeleteDialog = true }) {
+                Icon(
+                  Icons.RoundedFilled.Delete,
+                  contentDescription = stringResource(R.string.tinyasr_delete_title),
+                  tint = MaterialTheme.colorScheme.outline,
+                )
+              }
+            }
+            Icon(Icons.RoundedFilled.ArrowDropDown, contentDescription = null, tint = MaterialTheme.colorScheme.outline)
+          }
         }
-        if (downloadState != null) {
-          CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-        } else {
-          Icon(Icons.RoundedFilled.ArrowDropDown, contentDescription = null, tint = MaterialTheme.colorScheme.outline)
-        }
+      }
+
+      ExpressivePreferenceItem {
+        ListPreference(
+          modifier = Modifier.settingsSearchTarget(R.string.tinyasr_power_title),
+          value = power,
+          onValueChange = { preferences.tinyasrPower.set(it) },
+          values = listOf("max", "balanced", "saver"),
+          valueToText = { id -> androidx.compose.ui.text.AnnotatedString(powerLabel(id)) },
+          title = { Text(stringResource(R.string.tinyasr_power_title)) },
+          summary = { Text(powerLabel(power), color = MaterialTheme.colorScheme.outline) },
+        )
       }
     }
 
@@ -1697,6 +1737,27 @@ object AiIntegrationScreen : ScrollableSettingsScreen {
           }
         },
         onDismiss = { showDialog = false },
+      )
+    }
+
+    if (showDeleteDialog && downloaded.isNotEmpty()) {
+      AlertDialog(
+        onDismissRequest = { showDeleteDialog = false },
+        title = { Text(stringResource(R.string.tinyasr_delete_title)) },
+        text = {
+          Column {
+            downloaded.forEach { model ->
+              TextButton(
+                onClick = { scope.launch { runCatching { modelManager.deleteModel(model.id) } } },
+              ) {
+                Text("${model.displayName} · ${model.sizeLabel}")
+              }
+            }
+          }
+        },
+        confirmButton = {
+          TextButton(onClick = { showDeleteDialog = false }) { Text(stringResource(R.string.got_it)) }
+        },
       )
     }
   }

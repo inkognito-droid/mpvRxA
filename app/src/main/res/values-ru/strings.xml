@@ -834,6 +834,11 @@
   <string name="tinyasr_model_missing">Не загружена — нажмите, чтобы выбрать и скачать</string>
   <string name="tinyasr_model_failed">Ошибка загрузки — нажмите, чтобы повторить</string>
   <string name="tinyasr_unavailable">Распознавание речи на устройстве недоступно в этой сборке</string>
+  <string name="tinyasr_power_title">Мощность распознавания</string>
+  <string name="tinyasr_power_max">Максимум (все большие ядра)</string>
+  <string name="tinyasr_power_balanced">Сбалансированная (половина больших ядер)</string>
+  <string name="tinyasr_power_saver">Экономия батареи (2 ядра)</string>
+  <string name="tinyasr_delete_title">Удалить загруженные модели</string>
   <string name="realtime_subtitles_update_failed">Не удалось обновить живые субтитры</string>
   <string name="subtitle_generation_audio_unavailable">Не удалось открыть выбранную звуковую дорожку</string>
   <string name="subtitle_generation_duration_unknown">Длительность видео недоступна</string>
