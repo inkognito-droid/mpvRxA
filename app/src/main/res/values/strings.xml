@@ -1149,6 +1149,11 @@
   <string name="tinyasr_model_missing">Not downloaded — tap to choose and download</string>
   <string name="tinyasr_model_failed">Download failed — tap to retry</string>
   <string name="tinyasr_unavailable">On-device speech recognition is unavailable in this build</string>
+  <string name="tinyasr_power_title">Recognition power</string>
+  <string name="tinyasr_power_max">Maximum (all big cores)</string>
+  <string name="tinyasr_power_balanced">Balanced (half the big cores)</string>
+  <string name="tinyasr_power_saver">Battery saver (2 cores)</string>
+  <string name="tinyasr_delete_title">Delete downloaded models</string>
   <string name="subtitle_generation_audio_unavailable">Could not open the selected audio track</string>
   <string name="subtitle_generation_duration_unknown">Video duration is unavailable</string>
   <string name="pref_stt_summary">Generate subtitles from audio while playing video</string>

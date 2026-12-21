@@ -22,6 +22,20 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import java.util.concurrent.Executors
 
+/**
+ * How much CPU on-device recognition may use; [id] matches the `tinyasr_power` preference. All modes run on the
+ * pinned big cores — they differ in thread count and in tinyasr's `low_cpu` mode.
+ */
+internal enum class TinyAsrPower(val id: String) {
+  MAX("max"),
+  BALANCED("balanced"),
+  SAVER("saver");
+
+  companion object {
+    fun fromId(id: String): TinyAsrPower = entries.firstOrNull { it.id == id } ?: MAX
+  }
+}
+
 /** One final word of a live recognition session; [startSec]/[endSec] are seconds on the session's fed-audio clock. */
 internal data class TinyAsrWord(
   val text: String,
@@ -57,7 +71,7 @@ internal class TinyAsrEngine(
 
   private var modelsHandle = 0L
   private var loadedModelId: String? = null
-  private var threadsConfigured = false
+  private var appliedPower: TinyAsrPower? = null
   private val openSessions = HashSet<Long>()
   private val openFiles = HashSet<Long>()
 
@@ -67,33 +81,49 @@ internal class TinyAsrEngine(
     modelId: String,
     langs: String?,
     anchorMs: Long,
+    power: TinyAsrPower,
   ): TinyAsrSession =
     withContext(dispatcher) {
       ensureModelsClosed()
       ensureLoaded(modelId)
-      if (!threadsConfigured) {
-        val bigCores = TinyAsrNative.pinCurrentThread()
-        TinyAsrNative.setThreads(modelsHandle, if (bigCores > 0) bigCores else 1)
-        threadsConfigured = true
-      }
-      val handle = TinyAsrNative.sessionNew(modelsHandle, langs, null, beam = 0, lowCpu = false)
+      applyPower(power)
+      val handle = TinyAsrNative.sessionNew(modelsHandle, langs, null, beam = 0, lowCpu = power == TinyAsrPower.SAVER)
       openSessions += handle
       TinyAsrSession(engine = this@TinyAsrEngine, handle = handle, anchorMs = anchorMs)
     }
 
-  suspend fun startFile(modelId: String, langs: String?): TinyAsrFile =
+  suspend fun startFile(
+    modelId: String,
+    langs: String?,
+    power: TinyAsrPower,
+  ): TinyAsrFile =
     withContext(dispatcher) {
       ensureModelsClosed()
       ensureLoaded(modelId)
-      if (!threadsConfigured) {
-        val bigCores = TinyAsrNative.pinCurrentThread()
-        TinyAsrNative.setThreads(modelsHandle, if (bigCores > 0) bigCores else 1)
-        threadsConfigured = true
-      }
+      applyPower(power)
       val handle = TinyAsrNative.fileNew(modelsHandle, langs, beam = 0)
       openFiles += handle
       TinyAsrFile(engine = this@TinyAsrEngine, handle = handle)
     }
+
+  /**
+   * Pins the engine thread to the fastest CPU cluster (workers inherit the affinity) and sizes the worker pool for
+   * [power]; re-applied whenever the setting or the loaded model changes. tinyasr is comfortably faster than
+   * realtime on big cores, so even [TinyAsrPower.SAVER] keeps up with playback most of the time.
+   */
+  private fun applyPower(power: TinyAsrPower) {
+    if (appliedPower == power) return
+    val bigCores = TinyAsrNative.pinCurrentThread()
+    val base = if (bigCores > 0) bigCores else Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
+    val threads =
+      when (power) {
+        TinyAsrPower.MAX -> base
+        TinyAsrPower.BALANCED -> maxOf(2, base / 2)
+        TinyAsrPower.SAVER -> minOf(2, base)
+      }
+    TinyAsrNative.setThreads(modelsHandle, threads)
+    appliedPower = power
+  }
 
   internal suspend fun pushSession(
     handle: Long,
@@ -171,7 +201,15 @@ internal class TinyAsrEngine(
   }
 
   private suspend fun ensureLoaded(modelId: String) {
-    if (loadedModelId == modelId && modelsHandle != 0L) return
+    // Re-check the files even for the already-loaded model: the user may have deleted it from settings since.
+    if (
+      loadedModelId == modelId &&
+        modelsHandle != 0L &&
+        modelManager.modelFile(modelId).exists() &&
+        modelManager.vadFile().exists()
+    ) {
+      return
+    }
     check(TinyAsrNative.isAvailable) { "On-device speech recognition is unavailable in this build" }
     val modelFile = modelManager.modelFile(modelId)
     val vadFile = modelManager.vadFile()
@@ -182,7 +220,7 @@ internal class TinyAsrEngine(
       TinyAsrNative.free(modelsHandle)
       modelsHandle = 0L
       loadedModelId = null
-      threadsConfigured = false
+      appliedPower = null
     }
     modelsHandle = TinyAsrNative.load(modelFile.absolutePath, vadFile.absolutePath)
     loadedModelId = modelId

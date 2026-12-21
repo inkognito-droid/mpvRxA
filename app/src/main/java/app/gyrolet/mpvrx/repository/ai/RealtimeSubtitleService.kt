@@ -17,6 +17,7 @@ import app.gyrolet.mpvrx.preferences.AiProvider
 import app.gyrolet.mpvrx.repository.tinyasr.TinyAsrEngine
 import app.gyrolet.mpvrx.repository.tinyasr.TinyAsrModelCatalog
 import app.gyrolet.mpvrx.repository.tinyasr.TinyAsrModelManager
+import app.gyrolet.mpvrx.repository.tinyasr.TinyAsrPower
 import app.gyrolet.mpvrx.repository.tinyasr.TinyAsrSession
 import app.gyrolet.mpvrx.repository.tinyasr.TinyAsrWord
 import app.gyrolet.mpvrx.repository.tinyasr.WavPcmReader
@@ -327,7 +328,8 @@ class RealtimeSubtitleService internal constructor(
     }
 
     val langs = TinyAsrModelCatalog.resolveLangs(request.sourceLanguage, modelId)
-    val session: TinyAsrSession = tinyAsrEngine.startSession(modelId, langs, firstChunkStart)
+    val power = TinyAsrPower.fromId(preferences.tinyasrPower.get())
+    val session: TinyAsrSession = tinyAsrEngine.startSession(modelId, langs, firstChunkStart, power)
     val segmenter = CommitSegmenter(anchorMs = firstChunkStart)
     var finished = false
     var nextChunkStart = firstChunkStart
@@ -645,6 +647,9 @@ class RealtimeSubtitleService internal constructor(
     companion object {
       private const val MAX_GAP_MS = 700L
       private const val MAX_CHARS = 92
+
+      /** A cue shorter than this keeps accumulating across pauses, so sparse speech yields whole phrases. */
+      private const val MIN_CHARS = 14
     }
 
     private var startMs = 0L
@@ -659,7 +664,9 @@ class RealtimeSubtitleService internal constructor(
       for (word in words) {
         val wordStartMs = anchorMs + (word.startSec * 1000.0).toLong()
         val wordEndMs = anchorMs + (word.endSec * 1000.0).toLong()
-        if (open && (wordStartMs - lastEndMs > MAX_GAP_MS || text.length + word.text.length + 1 > MAX_CHARS)) {
+        val overLimit = text.length + word.text.length + 1 > MAX_CHARS
+        val atPause = text.length >= MIN_CHARS && wordStartMs - lastEndMs > MAX_GAP_MS
+        if (open && (overLimit || atPause)) {
           segments.add(flushLocked())
         }
         if (!open) {

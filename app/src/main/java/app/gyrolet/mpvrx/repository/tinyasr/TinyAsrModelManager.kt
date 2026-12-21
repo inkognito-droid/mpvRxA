@@ -70,6 +70,21 @@ internal class TinyAsrModelManager(
   fun vadFile(): File = File(dir, "silero_vad.onnx")
 
   /**
+   * Deletes the downloaded model [id] and any partial downloads of it; the shared Silero VAD stays. A session that
+   * already loaded the model keeps running — the next start re-checks the files and re-downloads if still selected.
+   */
+  suspend fun deleteModel(id: String) {
+    withContext(Dispatchers.IO) {
+      ensureMutex.withLock {
+        modelFile(id).delete()
+        File(dir, ".$id.tzf.gz.part").delete()
+        File(dir, ".$id.tzf.part").delete()
+        setState(id, ModelState.Missing)
+      }
+    }
+  }
+
+  /**
    * Makes sure the model [id] and the shared Silero VAD file are on disk, verified and decompressed, downloading
    * whatever is missing. Progress is published through [states] as [ModelState.Downloading]; failures publish
    * [ModelState.Failed] and rethrow.

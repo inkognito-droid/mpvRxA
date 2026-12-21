@@ -17,6 +17,7 @@ import app.gyrolet.mpvrx.repository.tinyasr.TinyAsrEngine
 import app.gyrolet.mpvrx.repository.tinyasr.TinyAsrModelCatalog
 import app.gyrolet.mpvrx.repository.tinyasr.TinyAsrModelManager
 import app.gyrolet.mpvrx.repository.tinyasr.TinyAsrPiece
+import app.gyrolet.mpvrx.repository.tinyasr.TinyAsrPower
 import app.gyrolet.mpvrx.repository.tinyasr.WavPcmReader
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -207,7 +208,8 @@ class SubtitleGenerationService internal constructor(
     val allSegments = mutableListOf<SpeechSegment>()
 
     onProgress(SubtitleGenerationProgress(0.05f, "Starting on-device transcription"))
-    val file = tinyAsrEngine.startFile(modelId, langs)
+    val power = TinyAsrPower.fromId(preferences.tinyasrPower.get())
+    val file = tinyAsrEngine.startFile(modelId, langs, power)
     try {
       for (chunkIndex in 0 until totalChunks) {
         currentCoroutineContext().ensureActive()

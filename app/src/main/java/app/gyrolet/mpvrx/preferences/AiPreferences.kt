@@ -102,6 +102,9 @@ class AiPreferences(
   // Speech-to-text (real-time subs + batch generation)
   val sttProvider = preferenceStore.getEnum("ai_stt_provider", AiProvider.GROQ)
   val sttModel = preferenceStore.getString("ai_stt_model", "")
+
+  /** On-device tinyasr compute power: `max` (default), `balanced` or `saver`; see TinyAsrPower. */
+  val tinyasrPower = preferenceStore.getString("tinyasr_power", "max")
   val sttAvailableModels = preferenceStore.getString("ai_stt_available_models", "[]")
   private val groqSttModel = preferenceStore.getString("ai_stt_model_groq", "")
   private val openAiSttModel = preferenceStore.getString("ai_stt_model_openai", "")
