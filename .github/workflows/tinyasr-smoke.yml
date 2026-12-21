@@ -66,9 +66,29 @@ jobs:
       # -PtargetAbi narrows activeAbis to arm64-v8a, so CMake, the ABI splits and
       # the TINYASR_ENABLED check all see exactly one ABI — and it must be the one
       # the script just populated for the feature check below to pass.
+      # Output is tee'd so the failure step below can surface compiler errors as
+      # annotations (job logs are not readable through the API).
       - name: Assemble standard debug (arm64 only)
         shell: bash
-        run: ./gradlew assembleStandardDebug -PtargetAbi=arm64-v8a --stacktrace --no-daemon --max-workers=2
+        run: |
+          set -euo pipefail
+          ./gradlew assembleStandardDebug -PtargetAbi=arm64-v8a --stacktrace --no-daemon --max-workers=2 2>&1 | tee gradle.log
+
+      - name: Surface build errors as annotations
+        if: failure()
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! -f gradle.log ]]; then
+            echo "::error::gradle.log was not produced — the build failed before Gradle started"
+            exit 0
+          fi
+          {
+            grep -E '^e: |error: |What went wrong|Execution failed for task|^FAILURE:' gradle.log || true
+          } | head -n 10 | while IFS= read -r line; do
+            echo "::error::$line"
+          done
+          echo "::error::Full tail: $(tail -n 5 gradle.log | tr '\n' ' ')"
 
       - name: Verify on-device ASR is compiled in
         shell: bash

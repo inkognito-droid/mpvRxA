@@ -67,7 +67,7 @@ internal data class RealtimeSubtitleRequest(
   val targetLanguage: String?,
 )
 
-class RealtimeSubtitleService(
+class RealtimeSubtitleService internal constructor(
   private val context: Context,
   private val preferences: AiPreferences,
   private val groqSpeechClient: GroqSpeechClient,

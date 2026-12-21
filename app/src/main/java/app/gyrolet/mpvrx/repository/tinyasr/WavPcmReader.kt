@@ -83,7 +83,8 @@ internal object WavPcmReader {
       for (frame in 0 until frameCount) {
         var mixed = 0f
         for (channel in 0 until channels) {
-          mixed += buffer.getShort(frame * channels + channel) / 32768f
+          // ByteBuffer's absolute getShort takes a byte index, not a sample index.
+          mixed += buffer.getShort((frame * channels + channel) * 2) / 32768f
         }
         out[frame] = (mixed / channels).coerceIn(-1f, 1f)
       }

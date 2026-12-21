@@ -54,7 +54,7 @@ data class GeneratedSubtitle(
   val extension: String,
 )
 
-class SubtitleGenerationService(
+class SubtitleGenerationService internal constructor(
   private val context: Context,
   private val preferences: AiPreferences,
   private val groqSpeechClient: GroqSpeechClient,
